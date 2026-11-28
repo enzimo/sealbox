@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-28
+
+### Security
+- Bundled SQLite updated through `rusqlite` 0.43 and `serde_rusqlite` 0.45 (`libsqlite3-sys` 0.40; RUSTSEC-2026-0459).
+- Patch updates for `url` (RUSTSEC-2026-0592), `rustls-webpki` (RUSTSEC-2026-0382), `webpki-root-certs` (RUSTSEC-2026-0383), `quinn-proto` (RUSTSEC-2026-0523, -0524), `quinn-udp` (RUSTSEC-2026-0538), `crypto-bigint` (RUSTSEC-2026-0387), `ctutils` (RUSTSEC-2026-0385) and `rustix` (RUSTSEC-2026-0486), plus other compatible updates across the workspace.
+
 ### Added
 - `sealbox-cli secret cleanup-expired`: calls `DELETE /v2/cleanup-expired` with a tenant token (no local RSA key files required) to delete expired secrets, credentials, and files for the calling tenant. Supports `table` (default), `json` (exact `{"deleted_count": N, "cleaned_at": T}` server shape with no extra stdout lines), and `yaml` outputs, with 10 s connect and 60 s request timeouts.
 
@@ -144,7 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Embedded SQLite storage
 - CLI tools for management
 
-[Unreleased]: https://github.com/enzimo/sealbox/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/enzimo/sealbox/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/enzimo/sealbox/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/enzimo/sealbox/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/enzimo/sealbox/releases/tag/v0.2.1
 [0.2.0]: #020---2026-09-26
