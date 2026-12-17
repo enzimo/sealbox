@@ -34,6 +34,18 @@ Sealbox is a lightweight, single-node secret storage service built in Rust. It p
 ### Personal Details
 Never put personal details in tracked files or commit metadata: no real names, handles, assistant names, emails, chat or account IDs, domains, machine or runner names, host paths, or copied chats, emails and logs. Use the placeholders and rules in `CONTRIBUTING.md` ("Personal details"); `scripts/check_personal_details.py` enforces the parts a machine can check. Before the first commit in a clone or worktree, run `git config core.hooksPath .githooks` and check that `git config user.email` is a GitHub noreply address. Run `python3 scripts/check_personal_details.py` before every push. If a personal detail was already pushed, stop and tell the user; follow `docs/personal-details-cleanup.md` together with them.
 
+### Legal Compliance
+- Ensure code and features adhere to all applicable US federal and state legal requirements for US deployments. Fix technical compliance gaps in code and flag required operational steps (such as registering a DMCA agent with the U.S. Copyright Office) to the user before launch.
+- When you notice code or a planned change that may violate European laws (such as GDPR or ePrivacy), warn the user clearly and log the finding in `TODO.md` under `Deferred work` (or the project's compliance log). Do not assume you should fix European-only issues automatically unless the user asks.
+- When auditing the codebase or touching signup, frontend assets, analytics, email, billing, or user uploads, check at minimum the 6 baseline legal risks documented in `docs/legal-compliance.md`:
+  1. Missing age gate at signup (COPPA — US)
+  2. Google Fonts or similar third-party assets loaded from external servers instead of self-hosted (GDPR — Europe; warn and log only)
+  3. Session replay recording user inputs without prior consent (CIPA — US / California)
+  4. Marketing emails missing an unsubscribe link or physical postal address (CAN-SPAM — US)
+  5. Subscription renewal terms not shown clearly next to the checkout button (California Automatic Renewal Law — US)
+  6. No registered DMCA designated agent and takedown notice path for user uploads (DMCA — US)
+- See `docs/legal-compliance.md` for the full checklist, expected actions, and logging format.
+
 ## Web UI and CLI Collaboration
 
 Sealbox follows a **hybrid approach** where CLI and Web UI work together:
