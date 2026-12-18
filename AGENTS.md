@@ -34,6 +34,10 @@ Sealbox is a lightweight, single-node secret storage service built in Rust. It p
 ### Personal Details
 Never put personal details in tracked files or commit metadata: no real names, handles, assistant names, emails, chat or account IDs, domains, machine or runner names, host paths, or copied chats, emails and logs. Use the placeholders and rules in `CONTRIBUTING.md` ("Personal details"); `scripts/check_personal_details.py` enforces the parts a machine can check. Before the first commit in a clone or worktree, run `git config core.hooksPath .githooks` and check that `git config user.email` is a GitHub noreply address. Run `python3 scripts/check_personal_details.py` before every push. If a personal detail was already pushed, stop and tell the user; follow `docs/personal-details-cleanup.md` together with them.
 
+### Upstream sync: never port telemetry or data collection
+- Never port telemetry, analytics, crash reporting, usage tracking, update-check phone-home, or any other feature that collects or transmits user or device information when syncing or porting from upstream.
+- Audit every upstream commit, pull request, and dependency change for data collection or outbound network calls before merging, and strip or decline any such code.
+
 ### Legal Compliance
 - Ensure code and features adhere to all applicable US federal and state legal requirements for US deployments. Fix technical compliance gaps in code and flag required operational steps (such as registering a DMCA agent with the U.S. Copyright Office) to the user before launch.
 - When you notice code or a planned change that may violate European laws (such as GDPR or ePrivacy), warn the user clearly and log the finding in `TODO.md` under `Deferred work` (or the project's compliance log). Do not assume you should fix European-only issues automatically unless the user asks.
