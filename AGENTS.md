@@ -50,6 +50,12 @@ Never put personal details in tracked files or commit metadata: no real names, h
   6. No registered DMCA designated agent and takedown notice path for user uploads (DMCA — US)
 - See `docs/legal-compliance.md` for the full checklist, expected actions, and logging format.
 
+### Keep template files up to date
+- Run `python3 scripts/template_version.py check` at the start of a new task or session (the check is cached locally for 48 hours; pass `--force` to check upstream immediately).
+- If the status is `UP_TO_DATE`, `SKIPPED`, `SELF_REPO`, or `OFFLINE`, proceed with the user's task without interrupting them.
+- If the status is `UPDATE_AVAILABLE`, summarize the version change, changelog highlights, and affected files, and ask the user whether they want to pull in the updates now (`python3 scripts/template_version.py apply`), skip this version (`python3 scripts/template_version.py skip <version>`), or decide later.
+- Never overwrite project customizations or re-add files the project intentionally removed. Review any reported merge conflicts or manual-review files with the user before committing. See `docs/template-versioning.md`.
+
 ## Web UI and CLI Collaboration
 
 Sealbox follows a **hybrid approach** where CLI and Web UI work together:

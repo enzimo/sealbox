@@ -64,3 +64,12 @@ depend on review.
   Fix a finding instead of adding it there.
 - A detail that was already pushed stays in history after a new commit deletes
   it. Follow `docs/personal-details-cleanup.md`.
+
+## Template versioning and updates
+
+This repository tracks its template version in `.template-version.json` and
+records upstream template changes in `TEMPLATE_CHANGELOG.md`. Check for updates
+with `python3 scripts/template_version.py check` (cached every 48 hours; use
+`--force` to check immediately) and apply approved updates with
+`python3 scripts/template_version.py apply`. See `docs/template-versioning.md`
+for details.
