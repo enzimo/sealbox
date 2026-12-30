@@ -171,13 +171,21 @@ impl SqliteSecretRepo {
 
 impl SqliteSecretRepo {
     /// Read the plaintext `type` discriminator from a secret's metadata.
+    ///
+    /// Metadata comes from the client, so it is parsed into the one field
+    /// needed instead of building a `serde_json::Value` from all of it.
     fn metadata_type(metadata: Option<&str>) -> Option<String> {
-        let metadata = metadata?;
-        let metadata: serde_json::Value = serde_json::from_str(metadata).ok()?;
-        metadata
-            .get("type")
-            .and_then(|value| value.as_str())
-            .map(str::to_string)
+        #[derive(serde::Deserialize)]
+        struct TypeOnly {
+            #[serde(rename = "type")]
+            secret_type: String,
+        }
+
+        // serde would also fill the struct from an array such as `["file"]`.
+        let metadata = metadata.filter(|value| value.trim_start().starts_with('{'))?;
+        serde_json::from_str::<TypeOnly>(metadata)
+            .ok()
+            .map(|metadata| metadata.secret_type)
     }
 
     /// Version retention limit for a secret, based on its metadata type.
@@ -211,7 +219,7 @@ impl SqliteSecretRepo {
 
         if deleted_count > 0 {
             info!(
-                "Pruned {} old {} versions for '{}'",
+                "Pruned {} old {:?} versions for {:?}",
                 deleted_count, secret_type, key
             );
         }
@@ -235,7 +243,7 @@ impl SqliteSecretRepo {
         )?;
         if deleted_count > 0 {
             info!(
-                "Deleted {} expired secret row(s) for '{}' in namespace '{}'",
+                "Deleted {} expired secret row(s) for {:?} in namespace '{}'",
                 deleted_count, key, namespace
             );
         }
@@ -476,7 +484,7 @@ impl SecretRepo for SqliteSecretRepo {
         namespace: &str,
         key: &str,
     ) -> Result<Secret> {
-        info!("get_secret: namespace={}, key={}", namespace, key);
+        info!("get_secret: namespace={}, key={:?}", namespace, key);
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
         self.get_secret_with_query(
@@ -511,7 +519,7 @@ impl SecretRepo for SqliteSecretRepo {
         version: i32,
     ) -> Result<Secret> {
         info!(
-            "get_secret_by_version: namespace={}, key={}, version={}",
+            "get_secret_by_version: namespace={}, key={:?}, version={}",
             namespace, key, version
         );
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -823,7 +831,10 @@ impl SecretRepo for SqliteSecretRepo {
         namespace: &str,
         key: &str,
     ) -> Result<Vec<crate::repo::SecretInfo>> {
-        info!("list_secret_versions: namespace={}, key={}", namespace, key);
+        info!(
+            "list_secret_versions: namespace={}, key={:?}",
+            namespace, key
+        );
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         self.list_secret_versions_at(conn, namespace, key, now)
     }
@@ -2641,5 +2652,26 @@ mod tests {
 
         assert_eq!(secret_list.len(), 1);
         assert_eq!(secret_list[0].key, "permanent-secret");
+    }
+
+    #[test]
+    fn test_metadata_type_reads_only_the_type_field() {
+        let parse = |metadata: &str| SqliteSecretRepo::metadata_type(Some(metadata));
+
+        assert_eq!(
+            parse(r#"{"type":"file","filename":"a","extra":{"nested":[1,{"b":null}]}}"#).as_deref(),
+            Some("file")
+        );
+        assert_eq!(parse(r#"{"type":1}"#), None);
+        assert_eq!(parse(r#"{"username":"app"}"#), None);
+        // Other fields are skipped, however deeply they are nested.
+        let nested = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        assert_eq!(
+            parse(&format!(r#"{{"extra":{nested},"type":"file"}}"#)).as_deref(),
+            Some("file")
+        );
+        assert_eq!(parse(r#"["file"]"#), None);
+        assert_eq!(parse("not json"), None);
+        assert_eq!(SqliteSecretRepo::metadata_type(None), None);
     }
 }

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- `rsa` updated from a release candidate to 0.10.0 (RUSTSEC-2023-0071), so the advisory is no longer suppressed in `.cargo/audit.toml`. `serde_json` updated to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659). The server also reads only the `type` field of client-supplied metadata instead of parsing all of it into a generic JSON value.
+- `sealbox-cli file get` without `--file` accepts only a plain stored file name. If the stored name contains a path, choose the destination with `--file`.
+- New database files, their `-wal`/`-shm` files, backups and migration copies are created with mode `0600`. The mode of an existing database file is not changed; run `chmod 600` on it once.
+- The CLI writes `config.toml`, which holds the bearer token, with mode `0600`, and creates the private key file with mode `0600` instead of tightening it afterwards. `config set` changes only the named value and no longer copies a token from `SEALBOX_TOKEN`, `SEALBOX_TOKEN_FILE` or `--token` into the file.
+- Rows deleted from now on are overwritten in the database file (SQLite `secure_delete`). Copies can remain in the `-wal` file until its next checkpoint and in existing backups. Rows deleted by earlier versions stay in the file's free pages until you run SQLite's `VACUUM` once with the server stopped.
+- The default log filter no longer includes request bodies' rejected values, and secret names are quoted in log lines.
+
+### Fixed
+- `key rotate` works for tenants with more than about 1,800 stored secret versions. The server used to refuse the request with `413`; it now accepts up to 16 MB, about 14,000 versions, on `PUT /v2/master-key`.
+- Responses that carry ciphertext use far less server memory (about 3 MB instead of 18 MB for each 500 KB file).
+- `sealbox-server restore` moves a leftover `-wal`/`-shm` file aside (to `<STORE_PATH>.pre-restore-<unix-time>.bak-wal`) when the main database file is missing. SQLite would otherwise replay it over the restored snapshot.
+- The Docker image's health check uses `127.0.0.1`. `localhost` can resolve to `::1`, where the server does not listen, which marked healthy containers unhealthy.
+- A `ttl` too large to represent is rejected with `400` instead of wrapping to a past expiry, which removed every version of the key. The CLI requires `--ttl` to be at least 1.
+- `tenant create` and `tenant token create` check that `--token-file` does not exist before asking the server for a token.
+- An interrupted pre-migration backup is no longer taken for a finished one on the next start.
+- The CLI's unit tests no longer write to the developer's own `~/.config/sealbox/config.toml`.
+
 ## [0.3.0] - 2026-11-28
 
 ### Security

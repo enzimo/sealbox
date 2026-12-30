@@ -6,6 +6,8 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::commands::private_file::write_private_file;
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Config {
     pub server: ServerConfig,
@@ -63,19 +65,21 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Read the config file as saved, or the defaults if there is none, without
+    /// environment or command-line overrides.
+    pub fn load_file(config_path: &Path) -> Result<Self> {
+        if !config_path.exists() {
+            return Ok(Self::default());
+        }
+        let config_content = fs::read_to_string(config_path)
+            .with_context(|| format!("Failed to read config file: {}", config_path.display()))?;
+
+        toml::from_str(&config_content)
+            .with_context(|| format!("Invalid config file format: {}", config_path.display()))
+    }
+
     pub fn load() -> Result<Self> {
-        let config_path = Self::config_file_path()?;
-
-        let mut config = if config_path.exists() {
-            let config_content = fs::read_to_string(&config_path).with_context(|| {
-                format!("Failed to read config file: {}", config_path.display())
-            })?;
-
-            toml::from_str(&config_content)
-                .with_context(|| format!("Invalid config file format: {}", config_path.display()))?
-        } else {
-            Self::default()
-        };
+        let mut config = Self::load_file(&Self::config_file_path()?)?;
 
         // Apply environment variable overrides
         config.apply_env_overrides()?;
@@ -86,18 +90,11 @@ impl Config {
         Ok(config)
     }
 
-    pub fn save(&self) -> Result<()> {
-        let config_path = Self::config_file_path()?;
-
-        if let Some(parent) = config_path.parent() {
-            fs::create_dir_all(parent).with_context(|| {
-                format!("Failed to create config directory: {}", parent.display())
-            })?;
-        }
-
+    /// Write the config, which holds the bearer token, as an owner-only file.
+    pub fn save(&self, config_path: &Path) -> Result<()> {
         let config_content = toml::to_string_pretty(self).context("Failed to serialize config")?;
 
-        fs::write(&config_path, config_content)
+        write_private_file(config_path, config_content.as_bytes(), true)
             .with_context(|| format!("Failed to write config file: {}", config_path.display()))?;
 
         println!("Configuration saved to: {}", config_path.display());

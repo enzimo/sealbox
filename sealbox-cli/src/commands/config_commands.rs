@@ -1,6 +1,7 @@
 use crate::{ConfigCommands, config::Config, output::OutputManager};
 use anyhow::{Context, Result};
 use serde_json::json;
+use std::path::Path;
 
 struct InitOptions {
     url: Option<String>,
@@ -13,10 +14,11 @@ struct InitOptions {
 
 pub async fn handle_command(command: ConfigCommands, config: &mut Config) -> Result<()> {
     let output = OutputManager::new(config.output.format.clone());
+    let config_path = Config::config_file_path()?;
 
     match command {
         ConfigCommands::Show => show_config(config, &output).await,
-        ConfigCommands::Set { key, value } => set_config(config, &key, &value, &output).await,
+        ConfigCommands::Set { key, value } => set_config(&config_path, &key, &value, &output).await,
         ConfigCommands::Init {
             url,
             token,
@@ -27,6 +29,7 @@ pub async fn handle_command(command: ConfigCommands, config: &mut Config) -> Res
         } => {
             init_config(
                 config,
+                &config_path,
                 &output,
                 InitOptions {
                     url,
@@ -63,7 +66,24 @@ async fn show_config(config: &Config, output: &OutputManager) -> Result<()> {
     Ok(())
 }
 
+/// Change one saved value.
+///
+/// Starts from the file rather than the running configuration, so a token given
+/// by environment variable or `--token` is not copied into the file.
 async fn set_config(
+    config_path: &Path,
+    key: &str,
+    value: &str,
+    output: &OutputManager,
+) -> Result<()> {
+    let mut config = Config::load_file(config_path)?;
+    apply_config_value(&mut config, key, value, output)?;
+    config
+        .save(config_path)
+        .context("Failed to save configuration")
+}
+
+fn apply_config_value(
     config: &mut Config,
     key: &str,
     value: &str,
@@ -121,17 +141,16 @@ async fn set_config(
         }
     }
 
-    config.save().context("Failed to save configuration")?;
     Ok(())
 }
 
 async fn init_config(
     config: &mut Config,
+    config_path: &Path,
     output: &OutputManager,
     options: InitOptions,
 ) -> Result<()> {
     // Check if config file exists and force flag
-    let config_path = Config::config_file_path()?;
     if config_path.exists() && !options.force {
         anyhow::bail!(
             "Configuration file already exists: {}\nUse --force to overwrite",
@@ -214,7 +233,9 @@ async fn init_config(
     }
 
     // Save configuration
-    config.save().context("Failed to save configuration")?;
+    config
+        .save(config_path)
+        .context("Failed to save configuration")?;
     output.print_success("Configuration initialization completed!");
 
     Ok(())
@@ -240,10 +261,8 @@ mod tests {
         let mut config = Config::default();
         let output = OutputManager::new(OutputFormat::Json);
 
-        // Due to need to save config file, only testing logic here
-        let _result = set_config(&mut config, "server.url", "https://example.com", &output).await;
+        apply_config_value(&mut config, "server.url", "https://example.com", &output).unwrap();
 
-        // Configuration should be set, but may fail due to file system issues
         assert_eq!(config.server.url, "https://example.com");
     }
 
@@ -254,7 +273,7 @@ mod tests {
             let mut config = Config::default();
             let output = OutputManager::new(OutputFormat::Json);
 
-            let result = set_config(&mut config, "invalid.key", "value", &output).await;
+            let result = apply_config_value(&mut config, "invalid.key", "value", &output);
             assert!(result.is_err());
         });
     }
@@ -264,9 +283,13 @@ mod tests {
         let mut config = Config::default();
         let output = OutputManager::new(OutputFormat::Json);
 
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("sealbox/config.toml");
+
         // Test init with command line arguments
-        let _result = init_config(
+        init_config(
             &mut config,
+            &config_path,
             &output,
             InitOptions {
                 url: Some("http://test.com".to_string()),
@@ -277,7 +300,8 @@ mod tests {
                 force: true,
             },
         )
-        .await;
+        .await
+        .unwrap();
 
         // Should set the values from arguments
         assert_eq!(config.server.url, "http://test.com");
@@ -291,6 +315,15 @@ mod tests {
             PathBuf::from("/tmp/private.pem")
         );
         assert!(matches!(config.output.format, OutputFormat::Json));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&config_path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "the config file holds the token");
+        }
     }
 
     #[test]
@@ -312,8 +345,7 @@ mod tests {
 
             for (key, value) in test_cases {
                 let mut test_config = config.clone();
-                // Note: This will fail due to file system operations, but logic should work
-                let _result = set_config(&mut test_config, key, value, &output).await;
+                apply_config_value(&mut test_config, key, value, &output).unwrap();
 
                 // Verify the values were set in memory
                 match key {
@@ -333,5 +365,24 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[tokio::test]
+    async fn test_set_config_changes_only_the_named_value_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut saved = Config::default();
+        saved.server.url = "http://saved.example.com".to_string();
+        saved.save(&path).unwrap();
+        let output = OutputManager::new(OutputFormat::Json);
+
+        set_config(&path, "output.format", "json", &output)
+            .await
+            .unwrap();
+
+        let reloaded = Config::load_file(&path).unwrap();
+        assert!(matches!(reloaded.output.format, OutputFormat::Json));
+        assert_eq!(reloaded.server.url, "http://saved.example.com");
+        assert_eq!(reloaded.server.token, "");
     }
 }

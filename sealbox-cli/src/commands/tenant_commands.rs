@@ -22,6 +22,7 @@ pub async fn handle_command(command: TenantCommands, config: &Config) -> Result<
             token_expires_at,
             token_file,
         } => {
+            ensure_token_file_is_new(Path::new(&token_file))?;
             let payload = json!({
                 "display_name": display_name,
                 "token_label": token_label,
@@ -87,6 +88,7 @@ async fn handle_token_command(
             expires_at,
             token_file,
         } => {
+            ensure_token_file_is_new(Path::new(&token_file))?;
             let response = request_json(
                 config,
                 Method::POST,
@@ -178,6 +180,16 @@ fn persist_issued_token(
     output.print_value(&response)
 }
 
+/// Refuse an existing token file before the server issues a token, which could
+/// otherwise not be saved anywhere and would stay valid.
+fn ensure_token_file_is_new(path: &Path) -> Result<()> {
+    let path = expand_home(path)?;
+    if path.exists() {
+        anyhow::bail!("Refusing to overwrite token file: {}", path.display());
+    }
+    Ok(())
+}
+
 fn write_private_new_file(path: &Path, token: &str) -> Result<()> {
     let path = expand_home(path)?;
     if let Some(parent) = path.parent() {
@@ -234,5 +246,16 @@ mod tests {
     #[test]
     fn rejects_invalid_token_id_before_request() {
         assert!(Uuid::parse_str("not-a-token").is_err());
+    }
+
+    #[test]
+    fn existing_token_file_is_refused_before_a_token_is_issued() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        assert!(ensure_token_file_is_new(&path).is_ok());
+
+        fs::write(&path, "existing").unwrap();
+
+        assert!(ensure_token_file_is_new(&path).is_err());
     }
 }

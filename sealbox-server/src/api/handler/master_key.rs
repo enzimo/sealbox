@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::{
     api::{SealboxResponse, Version, auth::TenantPrincipal, path::Path, state::AppState},
     error::{Result, SealboxError},
-    repo::{LEGACY_TENANT_ID, MasterKey, MasterKeyStatus, encrypted_data_key_digest},
+    repo::{LEGACY_TENANT_ID, MasterKey, MasterKeyStatus, Secret, encrypted_data_key_digest},
 };
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -217,6 +217,11 @@ pub(crate) async fn get_v2(
     Ok(SealboxResponse::Json(json!(key)))
 }
 
+#[derive(Serialize)]
+struct SecretsResponse {
+    secrets: Vec<Secret>,
+}
+
 pub(crate) async fn secrets_v2(
     State(state): State<AppState>,
     Extension(principal): Extension<TenantPrincipal>,
@@ -235,7 +240,8 @@ pub(crate) async fn secrets_v2(
         &principal.tenant_id,
         &params.master_key_id,
     )?;
-    Ok(SealboxResponse::Json(json!({ "secrets": secrets })))
+    drop(conn);
+    SealboxResponse::encode(&SecretsResponse { secrets })
 }
 
 pub(crate) async fn create_v2(
@@ -749,7 +755,8 @@ mod tests {
         .await
         .expect("Should fetch secrets for master key")
         {
-            SealboxResponse::Json(v) => {
+            SealboxResponse::EncodedJson(text) => {
+                let v: serde_json::Value = serde_json::from_str(&text).expect("Should parse JSON");
                 serde_json::from_value(v.get("secrets").expect("Should have secrets").clone())
                     .expect("Should parse secrets")
             }
@@ -929,7 +936,8 @@ mod tests {
         .await
         .expect("Should fetch secrets")
         {
-            SealboxResponse::Json(v) => {
+            SealboxResponse::EncodedJson(text) => {
+                let v: serde_json::Value = serde_json::from_str(&text).expect("Should parse JSON");
                 serde_json::from_value(v.get("secrets").expect("Should have secrets").clone())
                     .expect("Should parse secrets")
             }
@@ -1015,7 +1023,8 @@ mod tests {
         .await
         .expect("Should re-fetch secrets")
         {
-            SealboxResponse::Json(v) => {
+            SealboxResponse::EncodedJson(text) => {
+                let v: serde_json::Value = serde_json::from_str(&text).expect("Should parse JSON");
                 serde_json::from_value(v.get("secrets").expect("Should have secrets").clone())
                     .expect("Should parse secrets")
             }
@@ -1373,7 +1382,8 @@ mod tests {
         .await
         .expect("fetch secrets for master key")
         {
-            SealboxResponse::Json(v) => {
+            SealboxResponse::EncodedJson(text) => {
+                let v: serde_json::Value = serde_json::from_str(&text).expect("Should parse JSON");
                 serde_json::from_value(v.get("secrets").expect("secrets array").clone())
                     .expect("parse secrets")
             }

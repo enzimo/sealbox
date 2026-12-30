@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{KeyCommands, config::Config, output::OutputManager};
 
-use super::key_backup;
+use super::{key_backup, private_file::write_private_file};
 
 pub async fn handle_command(command: KeyCommands, config: &Config) -> Result<()> {
     let output = OutputManager::new(config.output.format.clone());
@@ -103,19 +103,10 @@ async fn generate_keys(
     }
 
     // Save key files
-    fs::write(private_path, private_key_pem)
+    write_private_file(Path::new(private_path), private_key_pem.as_bytes(), force)
         .with_context(|| format!("Failed to write private key file: {private_path}"))?;
     fs::write(public_path, public_key_pem)
         .with_context(|| format!("Failed to write public key file: {public_path}"))?;
-
-    // Set private key file permissions (owner read/write only)
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(private_path)?.permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(private_path, perms)?;
-    }
 
     output.print_success("Key pair generated successfully!");
     output.print_info(&format!("Public key saved to: {public_path}"));
@@ -148,7 +139,7 @@ async fn register_key(config: &Config, output: &OutputManager) -> Result<()> {
         .with_context(|| format!("Failed to read public key file: {public_key_path}"))?;
 
     // Validate public key format
-    rsa::RsaPublicKey::from_pkcs1_pem(&public_key_pem)
+    rsa::PublicKey::from_pkcs1_pem(&public_key_pem)
         .with_context(|| format!("Invalid public key format: {public_key_path}"))?;
 
     output.print_info("Registering public key to server...");
@@ -587,6 +578,32 @@ mod tests {
         // Check if key files are generated
         assert!(config.keys.public_key_path.exists());
         assert!(config.keys.private_key_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_generate_keys_never_leaves_a_readable_private_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let private_path = dir.path().join("private.pem");
+        // A directory in the public key's place makes generation fail after
+        // the private key is written.
+        let public_path = dir.path().join("public.pem");
+        fs::create_dir(&public_path).unwrap();
+        let output = OutputManager::new(OutputFormat::Json);
+
+        let result = generate_keys(
+            &Config::default(),
+            &output,
+            Some(public_path.display().to_string()),
+            Some(private_path.display().to_string()),
+            true,
+        )
+        .await;
+
+        assert!(result.is_err());
+        let mode = fs::metadata(&private_path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[tokio::test]

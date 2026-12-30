@@ -12,6 +12,7 @@ use std::{
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
+use super::create_private_file;
 use crate::error::{Result, SealboxError};
 
 /// Tables every Sealbox database has after migrations have run.
@@ -38,18 +39,6 @@ fn io_error(context: &str, path: &Path, error: std::io::Error) -> SealboxError {
     SealboxError::DatabaseError(format!("{context} {}: {error}", path.display()))
 }
 
-fn restrict_permissions(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|error| io_error("failed to set permissions on", path, error))?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
-}
-
 /// Write a consistent, compacted snapshot of `conn` to `dest`.
 ///
 /// `VACUUM INTO` reads inside a single transaction, so it is safe while the
@@ -72,11 +61,11 @@ pub fn backup_database(conn: &Connection, dest: &Path) -> Result<BackupReport> {
     let dest_str = dest.to_str().ok_or_else(|| {
         SealboxError::InvalidRequest("backup destination must be valid UTF-8".to_string())
     })?;
+    create_private_file(dest).map_err(|error| io_error("failed to create", dest, error))?;
     if let Err(error) = conn.execute("VACUUM main INTO ?1", [dest_str]) {
         let _ = fs::remove_file(dest);
         return Err(error.into());
     }
-    restrict_permissions(dest)?;
 
     match verify_backup(dest) {
         Ok(report) => Ok(report),
@@ -178,27 +167,28 @@ pub fn restore_database(backup: &Path, store_path: &Path, force: bool) -> Result
         let staging_str = staging.to_str().ok_or_else(|| {
             SealboxError::InvalidRequest("store path must be valid UTF-8".to_string())
         })?;
+        create_private_file(&staging)
+            .map_err(|error| io_error("failed to create", &staging, error))?;
         source.execute("VACUUM main INTO ?1", [staging_str])?;
     }
-    restrict_permissions(&staging)?;
 
-    let previous_store_moved_to = if store_exists {
-        let timestamp = time::OffsetDateTime::now_utc().unix_timestamp();
-        let moved = sidecar(store_path, &format!(".pre-restore-{timestamp}.bak"));
+    let timestamp = time::OffsetDateTime::now_utc().unix_timestamp();
+    let moved = sidecar(store_path, &format!(".pre-restore-{timestamp}.bak"));
+    if store_exists {
         fs::rename(store_path, &moved)
             .map_err(|error| io_error("failed to move aside", store_path, error))?;
-        for suffix in ["-wal", "-shm"] {
-            let from = sidecar(store_path, suffix);
-            if from.exists() {
-                let to = sidecar(&moved, suffix);
-                fs::rename(&from, &to)
-                    .map_err(|error| io_error("failed to move aside", &from, error))?;
-            }
+    }
+    // Also when the main file is already gone: a leftover WAL would be replayed
+    // onto the restored database and silently replace its contents.
+    for suffix in ["-wal", "-shm"] {
+        let from = sidecar(store_path, suffix);
+        if from.exists() {
+            let to = sidecar(&moved, suffix);
+            fs::rename(&from, &to)
+                .map_err(|error| io_error("failed to move aside", &from, error))?;
         }
-        Some(moved)
-    } else {
-        None
-    };
+    }
+    let previous_store_moved_to = store_exists.then_some(moved);
 
     fs::rename(&staging, store_path)
         .map_err(|error| io_error("failed to install restored database at", store_path, error))?;
@@ -320,5 +310,81 @@ mod tests {
             fs::read_to_string(sidecar(&moved, "-wal")).unwrap(),
             "stale"
         );
+    }
+
+    #[test]
+    fn test_restore_database_ignores_wal_left_by_a_missing_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = seeded_store(dir.path(), "backup.db");
+        let store = seeded_store(dir.path(), "store.db");
+        // Keep a connection open so the committed change stays in the WAL, then
+        // lose the main file, as after a crash or a mistaken delete.
+        let conn = create_db_connection(store.to_str().unwrap()).unwrap();
+        conn.execute("UPDATE tenants SET display_name = 'from stale wal'", [])
+            .unwrap();
+        let wal = sidecar(&store, "-wal");
+        let wal_bytes = fs::read(&wal).unwrap();
+        drop(conn);
+        fs::remove_file(&store).unwrap();
+        fs::write(&wal, &wal_bytes).unwrap();
+
+        let report = restore_database(&backup, &store, false).unwrap();
+
+        assert!(report.previous_store_moved_to.is_none());
+        assert_eq!(marker(&store), "backup.db");
+        let kept = fs::read_dir(dir.path()).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            name.starts_with("store.db.pre-restore-") && name.ends_with(".bak-wal")
+        });
+        assert!(kept, "the leftover WAL is moved aside, not deleted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_database_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let store = seeded_store(dir.path(), "store.db");
+        let conn = create_db_connection(store.to_str().unwrap()).unwrap();
+        conn.execute("UPDATE tenants SET updated_at = 1", [])
+            .unwrap();
+
+        assert_eq!(mode(&store), 0o600);
+        assert_eq!(mode(&sidecar(&store, "-wal")), 0o600);
+
+        let restored = dir.path().join("restored.db");
+        restore_database(&store, &restored, false).unwrap();
+        assert_eq!(mode(&restored), 0o600);
+    }
+
+    #[test]
+    fn test_deleted_rows_are_overwritten_in_the_database_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = seeded_store(dir.path(), "store.db");
+        let value = b"made-up-wrapped-key-0123456789";
+        let on_disk = || {
+            let bytes = fs::read(&store).unwrap();
+            bytes.windows(value.len()).any(|window| window == value)
+        };
+        let conn = create_db_connection(store.to_str().unwrap()).unwrap();
+        let checkpoint = || {
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                .unwrap()
+        };
+        conn.execute(
+            "INSERT INTO secrets (key, encrypted_data, encrypted_data_key, master_key_id,
+                                  created_at, updated_at)
+             VALUES ('k', X'01', ?1, X'02', 0, 0)",
+            [&value[..]],
+        )
+        .unwrap();
+        checkpoint();
+        assert!(on_disk());
+
+        conn.execute("DELETE FROM secrets", []).unwrap();
+        checkpoint();
+
+        assert!(!on_disk());
     }
 }
