@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
@@ -106,6 +106,26 @@ fn write_private_file(path: &Path, bytes: &[u8], force: bool) -> Result<()> {
     Ok(())
 }
 
+/// Where `file get` writes when `--file` is not given.
+///
+/// The stored file name is plaintext metadata, so whoever can write to the
+/// tenant or the server's database chooses it. It may name a file in the
+/// current directory and nothing else.
+fn default_target(metadata: Option<&FileMetadata>, key: &str) -> Result<PathBuf> {
+    let Some(metadata) = metadata else {
+        return Ok(PathBuf::from(key));
+    };
+    let path = Path::new(&metadata.filename);
+    let mut components = path.components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(name)), None) if name == path.as_os_str() => Ok(path.to_path_buf()),
+        _ => anyhow::bail!(
+            "Stored file name {:?} is not a plain file name. Choose a destination with --file",
+            metadata.filename
+        ),
+    }
+}
+
 async fn set_file(
     config: &Config,
     output: &OutputManager,
@@ -150,12 +170,7 @@ async fn get_file(
     let metadata = parse_file_metadata(decrypted.metadata.as_deref());
     let target: PathBuf = match file {
         Some(path) => PathBuf::from(path),
-        None => PathBuf::from(
-            metadata
-                .as_ref()
-                .map(|metadata| metadata.filename.clone())
-                .unwrap_or_else(|| key.clone()),
-        ),
+        None => default_target(metadata.as_ref(), &key)?,
     };
 
     write_private_file(&target, &decrypted.bytes, force)?;
@@ -275,6 +290,31 @@ mod tests {
     fn test_file_name_extracts_base_name() {
         assert_eq!(file_name("/etc/app/config.yaml"), "config.yaml");
         assert_eq!(file_name("config.yaml"), "config.yaml");
+    }
+
+    #[test]
+    fn test_default_target_stays_in_current_directory() {
+        let target = |name: &str| default_target(Some(&FileMetadata::new(name, None)), "key");
+
+        assert_eq!(target("app.yaml").unwrap(), PathBuf::from("app.yaml"));
+        assert_eq!(target(".env").unwrap(), PathBuf::from(".env"));
+        for name in [
+            "/etc/app.yaml",
+            "../app.yaml",
+            "nested/app.yaml",
+            "./app.yaml",
+            "app.yaml/",
+            "..",
+            ".",
+            "",
+        ] {
+            let error = target(name).unwrap_err().to_string();
+            assert!(error.contains("--file"), "{name:?}: {error}");
+        }
+        assert_eq!(
+            default_target(None, "config/app").unwrap(),
+            PathBuf::from("config/app")
+        );
     }
 
     #[test]

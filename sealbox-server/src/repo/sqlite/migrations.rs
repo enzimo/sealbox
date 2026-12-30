@@ -11,7 +11,7 @@ use crate::{
     repo::{LEGACY_TENANT_ID, TenantStatus},
 };
 
-use super::{SqliteMasterKeyRepo, SqliteSecretRepo, SqliteTenantRepo};
+use super::{SqliteMasterKeyRepo, SqliteSecretRepo, SqliteTenantRepo, create_private_file};
 
 const TENANT_SCOPE_MIGRATION: i64 = 1;
 
@@ -140,14 +140,16 @@ pub fn backup_before_migration(conn: &Connection, database_path: &str) -> Result
         fs::create_dir_all(parent)
             .map_err(|error| SealboxError::DatabaseError(error.to_string()))?;
     }
-    conn.execute("VACUUM main INTO ?1", [backup.to_string_lossy().as_ref()])?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        fs::set_permissions(&backup, fs::Permissions::from_mode(0o600))
-            .map_err(|error| SealboxError::DatabaseError(error.to_string()))?;
+    // Copy under another name and rename when complete: the next start takes any
+    // file at `backup` for a finished copy, even if this process was killed.
+    let partial = PathBuf::from(format!("{}.partial", backup.display()));
+    let io_error = |error: std::io::Error| SealboxError::DatabaseError(error.to_string());
+    if partial.exists() {
+        fs::remove_file(&partial).map_err(io_error)?;
     }
+    create_private_file(&partial).map_err(io_error)?;
+    conn.execute("VACUUM main INTO ?1", [partial.to_string_lossy().as_ref()])?;
+    fs::rename(&partial, &backup).map_err(io_error)?;
     Ok(Some(backup))
 }
 
@@ -324,9 +326,12 @@ mod tests {
         assert_eq!(report.master_key_count, 2);
         assert_eq!(report.secret_version_count, 2);
         assert_eq!(report.empty_secret_namespace_count, 2);
+        let partial = dir.path().join("sealbox.db.pre-tenant-v2.bak.partial");
+        std::fs::write(&partial, "left by an interrupted copy").unwrap();
         let backup = backup_before_migration(&conn, database.to_str().unwrap())
             .unwrap()
             .unwrap();
+        assert!(!partial.exists());
 
         assert!(backup.is_file());
         let backup_report = inspect_migration_path(backup.to_str().unwrap()).unwrap();

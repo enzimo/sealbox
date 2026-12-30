@@ -21,7 +21,8 @@ pub fn write_private_file(path: &Path, bytes: &[u8], overwrite: bool) -> Result<
     let mut options = OpenOptions::new();
     options.write(true);
     if overwrite {
-        options.create(true).truncate(true);
+        // Emptied below, once the mode is known to be right.
+        options.create(true).truncate(false);
     } else {
         options.create_new(true);
     }
@@ -51,6 +52,10 @@ pub fn write_private_file(path: &Path, bytes: &[u8], overwrite: bool) -> Result<
             .with_context(|| format!("Failed to set permissions on {}", path.display()))?;
     }
 
+    if overwrite && file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        file.set_len(0)
+            .with_context(|| format!("Failed to replace file: {}", path.display()))?;
+    }
     file.write_all(bytes)
         .with_context(|| format!("Failed to write file: {}", path.display()))?;
     file.sync_all()

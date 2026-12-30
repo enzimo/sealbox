@@ -290,7 +290,8 @@ pub(crate) async fn get_v2(
                 .get_secret(&mut conn, &principal.tenant_id, &params.secret_key)?
         }
     };
-    Ok(SealboxResponse::Json(json!(secret)))
+    drop(conn);
+    SealboxResponse::encode(&secret)
 }
 
 pub(crate) async fn save_v2(
@@ -322,7 +323,8 @@ pub(crate) async fn save_v2(
             metadata: payload.metadata,
         },
     )?;
-    Ok(SealboxResponse::Json(json!(secret)))
+    drop(conn);
+    SealboxResponse::encode(&secret)
 }
 
 pub(crate) async fn delete_v2(

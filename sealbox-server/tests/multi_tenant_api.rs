@@ -954,3 +954,65 @@ async fn same_key_name_cross_tenant_isolation_on_expiry_reads_writes_deletes_and
     assert_eq!(status, StatusCode::OK);
     assert_eq!(b_body["encrypted_data"], json!([22]));
 }
+
+#[tokio::test]
+async fn out_of_range_ttl_is_rejected_and_keeps_existing_versions() {
+    let server = TestServer::new();
+    let (_, token) = server.create_tenant("Example").await;
+    let key_id = server.register_key(&token, "public-key").await;
+    server.save_secret(&token, "kept", &key_id, vec![1]).await;
+
+    let (status, body) = server
+        .json(
+            Method::PUT,
+            "/v2/secrets/kept",
+            &token,
+            Some(json!({
+                "encrypted_data": [1],
+                "encrypted_data_key": [1],
+                "master_key_id": key_id,
+                "ttl": i64::MAX,
+            })),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = server
+        .json(Method::GET, "/v2/secrets/kept", &token, None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn rotation_accepts_a_body_larger_than_the_default_limit() {
+    let server = TestServer::new();
+    let (tenant_id, token) = server.create_tenant("Example").await;
+    let old_key_id = server.register_key(&token, "old-public-key").await;
+    let new_key_id = server.register_key(&token, "new-public-key").await;
+    let updates: Vec<Value> = (0..3000)
+        .map(|index| {
+            json!({
+                "namespace": tenant_id,
+                "key": format!("service-{index}"),
+                "version": 1,
+                "previous_encrypted_data_key_sha256": format!("sha256:{}", "0".repeat(64)),
+                "encrypted_data_key": vec![255u8; 256],
+            })
+        })
+        .collect();
+    let payload = json!({
+        "new_master_key_id": new_key_id,
+        "old_master_key_id": old_key_id,
+        "updates": updates,
+    });
+    assert!(payload.to_string().len() > 2 * 1024 * 1024);
+
+    let (status, body) = server
+        .json(Method::PUT, "/v2/master-key", &token, Some(payload))
+        .await;
+
+    // The rows do not exist, so rotation is refused, but only after the server
+    // has read and checked the whole request.
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("row is missing"));
+}

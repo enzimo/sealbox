@@ -77,13 +77,9 @@ async fn main() -> Result<()> {
     // Enhanced tracing_subscriber initialization with log level filtering and formatting
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            // axum logs rejections from built-in extractors with the `axum::rejection`
-            // target, at `TRACE` level. `axum::rejection=trace` enables showing those events
-            format!(
-                "{}=debug,tower_http=debug,axum::rejection=trace",
-                env!("CARGO_CRATE_NAME")
-            )
-            .into()
+            // Leave out `axum::rejection=trace`: it logs why a request body was
+            // rejected, and that text can quote the offending value.
+            format!("{}=debug,tower_http=debug", env!("CARGO_CRATE_NAME")).into()
         }))
         .with_target(true)
         .with_line_number(true)

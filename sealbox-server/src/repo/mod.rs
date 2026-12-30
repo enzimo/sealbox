@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 #[cfg(test)]
 use crate::crypto::{data_key::DataKey, master_key::PublicMasterKey};
-use crate::error::Result;
+use crate::error::{Result, SealboxError};
 
 pub use self::sqlite::{
     BackupReport, MigrationReport, RestoreReport, backup_database, inspect_migration_path,
@@ -46,6 +46,15 @@ pub const MAX_ENCRYPTED_DATA_BYTES: usize = MAX_SECRET_PLAINTEXT_BYTES + SECRET_
 /// absurd payloads before they are buffered.
 pub const MAX_SECRET_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 
+/// Maximum accepted request body size, in bytes, for master key rotation.
+///
+/// A rotation carries one rewrapped data key (roughly 1.1 KB of JSON) for every
+/// stored secret version, in a single atomic request. axum's 2 MB default would
+/// stop a tenant with about 1,800 versions from ever rotating its key. 16 MB
+/// allows about 14,000 while still bounding what one request can make the
+/// server buffer.
+pub const MAX_ROTATION_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+
 /// Metadata discriminator stored in plaintext for a stored file.
 pub const SECRET_TYPE_FILE: &str = "file";
 /// Metadata discriminator stored in plaintext for a credential.
@@ -75,8 +84,7 @@ impl FileMetadata {
 
     /// Serialize into the plaintext metadata column.
     pub fn to_json(&self) -> Result<String> {
-        serde_json::to_string(self)
-            .map_err(|error| crate::error::SealboxError::InvalidRequest(error.to_string()))
+        serde_json::to_string(self).map_err(|error| SealboxError::InvalidRequest(error.to_string()))
     }
 
     /// Parse metadata, returning `None` when it is not a file record.
@@ -200,7 +208,14 @@ impl Secret {
         input: EncryptedSecretInput,
     ) -> Result<Self> {
         let now_timestamp = time::OffsetDateTime::now_utc().unix_timestamp();
-        let expires_at = input.ttl.map(|ttl| now_timestamp + ttl);
+        let expires_at = input
+            .ttl
+            .map(|ttl| {
+                now_timestamp
+                    .checked_add(ttl)
+                    .ok_or_else(|| SealboxError::InvalidRequest("ttl is out of range".to_string()))
+            })
+            .transpose()?;
 
         Ok(Self {
             namespace: namespace.to_string(),

@@ -17,7 +17,7 @@ thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rusqlite = { version = "0.43.0", features = ["bundled", "uuid"] }
-rsa = { version = "0.10.0-rc.18", features = ["encoding", "sha2"] }
+rsa = { version = "0.10.0", features = ["encoding"] }
 rand = "0.10.1"
 aes-gcm = { version = "0.11", features = ["rand_core"] }
 base64 = "0.23"

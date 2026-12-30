@@ -226,7 +226,7 @@ enum SecretCommands {
         /// Secret value (read from stdin if not provided)
         value: Option<String>,
         /// Time to live in seconds
-        #[arg(long)]
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
         ttl: Option<i64>,
     },
     /// Get secret
@@ -342,7 +342,7 @@ enum CredentialCommands {
         #[arg(long)]
         username: String,
         /// Time to live in seconds
-        #[arg(long)]
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
         ttl: Option<i64>,
         /// Generate a strong password locally instead of prompting or reading stdin
         #[arg(long)]
@@ -395,7 +395,7 @@ enum FileCommands {
         #[arg(long)]
         file: String,
         /// Time to live in seconds
-        #[arg(long)]
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
         ttl: Option<i64>,
         /// Optional content type recorded in plaintext metadata
         #[arg(long)]
@@ -1008,5 +1008,24 @@ mod tests {
     fn test_cli_definition_is_valid() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn test_ttl_must_be_positive() {
+        for args in [
+            &["sealbox", "secret", "set", "k", "v", "--ttl=0"][..],
+            &[
+                "sealbox",
+                "credential",
+                "set",
+                "k",
+                "--username",
+                "u",
+                "--ttl=-5",
+            ],
+            &["sealbox", "file", "set", "k", "--file", "f", "--ttl=-5"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
+        }
     }
 }

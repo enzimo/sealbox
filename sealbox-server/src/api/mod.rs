@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderName, HeaderValue, Request},
     middleware::{from_fn_with_state, map_response},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ use crate::{
     },
     config::{LEGACY_V1_REMOVAL_DATE, LEGACY_V1_SUNSET_HTTP_DATE, SealboxConfig},
     error::{Result, SealboxError},
-    repo::MAX_SECRET_REQUEST_BYTES,
+    repo::{MAX_ROTATION_REQUEST_BYTES, MAX_SECRET_REQUEST_BYTES},
 };
 
 mod auth;
@@ -129,8 +129,9 @@ pub fn create_app(config: &SealboxConfig) -> Result<Router> {
         )
         .route(
             "/v2/master-key",
-            get(master_key::list_v2)
-                .put(master_key::rotate_v2)
+            put(master_key::rotate_v2)
+                .layer(DefaultBodyLimit::max(MAX_ROTATION_REQUEST_BYTES))
+                .get(master_key::list_v2)
                 .post(master_key::create_v2),
         )
         .route("/v2/master-key/active", get(master_key::active_v2))
@@ -244,8 +245,24 @@ enum Version {
 pub enum SealboxResponse {
     Ok,
     Json(serde_json::Value),
+    /// Already-serialized JSON; see [`SealboxResponse::encode`].
+    EncodedJson(String),
     Text(String),
 }
+
+impl SealboxResponse {
+    /// Serialize `data` straight to text.
+    ///
+    /// Use this for responses that carry ciphertext. `Json` first builds a
+    /// `serde_json::Value`, which spends 32 bytes of memory on every byte of a
+    /// `Vec<u8>`: 16 MB for one 500 KB file.
+    fn encode<T: Serialize>(data: &T) -> Result<Self> {
+        serde_json::to_string(data)
+            .map(Self::EncodedJson)
+            .map_err(|error| SealboxError::ResponseBuildFailed(error.to_string()))
+    }
+}
+
 impl IntoResponse for SealboxResponse {
     fn into_response(self) -> Response {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -254,6 +271,9 @@ impl IntoResponse for SealboxResponse {
                 axum::Json(json!({"result": "Ok","timestamp": now})).into_response()
             }
             SealboxResponse::Json(data) => axum::Json(data).into_response(),
+            SealboxResponse::EncodedJson(data) => {
+                ([(http::header::CONTENT_TYPE, "application/json")], data).into_response()
+            }
             SealboxResponse::Text(data) => axum::response::Response::builder()
                 .status(StatusCode::OK)
                 .header("Content-Type", "text/plain; charset=utf-8")
